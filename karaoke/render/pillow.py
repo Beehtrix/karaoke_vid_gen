@@ -53,9 +53,16 @@ class PillowRenderer:
                     # until it returns), so a render can't be cancelled. The timed
                     # get() stays interruptible; on Ctrl+C tear the pool down and
                     # re-raise so the CLI returns to the prompt instead of hanging.
+                    # Wait in short slices: a single huge timeout (2**31 - 1)
+                    # overflows the 32-bit wait on Windows with OverflowError.
+                    pending = pool.map_async(_draw_and_save, tasks, chunksize=16)
                     try:
-                        pool.map_async(_draw_and_save, tasks,
-                                       chunksize=16).get(2**31 - 1)
+                        while True:
+                            try:
+                                pending.get(timeout=1.0)
+                                break
+                            except mp.TimeoutError:
+                                continue
                     except KeyboardInterrupt:
                         pool.terminate()
                         pool.join()

@@ -78,3 +78,55 @@ def test_pillow_render_draws_frames_and_encodes(tmp_path, monkeypatch):
     assert seen["frames"] == 4            # 1.0s * 4fps
     assert len(seen["encoded"]) == 2      # one encode per target
     assert len(out) == 2
+
+
+def test_pillow_render_pool_polls_with_bounded_timeout(tmp_path, monkeypatch):
+    import multiprocessing as mp
+    import karaoke.render.pillow as pil
+    from karaoke.render.pillow import PillowRenderer
+    from karaoke.render import RenderContext
+    from karaoke.timing import Timing, Line, Word
+
+    monkeypatch.setattr(pil, "encode", lambda pattern, audio, out, config, lead_in=0.0: Path(out))
+
+    calls = []
+
+    class FakeAsync:
+        def get(self, timeout=None):
+            calls.append(timeout)
+            # Windows waits take a 32-bit millisecond timeout (~49.7 days)
+            # and raise OverflowError for larger values, such as the old
+            # 2**31 - 1 seconds.
+            if timeout is None or timeout > 4_294_967:
+                raise OverflowError("timeout value is too large")
+            if len(calls) < 3:
+                raise mp.TimeoutError()
+            return None
+
+    class FakePool:
+        def __init__(self, n):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map_async(self, fn, tasks, chunksize=1):
+            return FakeAsync()
+
+        def terminate(self):
+            pass
+
+        def join(self):
+            pass
+
+    monkeypatch.setattr(mp, "Pool", FakePool)
+    timing = Timing(lines=[Line(words=[Word("hi", 0.0, 1.0)])])
+    cfg = Config(render=RenderConfig(width=64, height=48, fps=4, jobs=2))
+    targets = [(tmp_path / "a.wav", tmp_path / "a.mp4")]
+    PillowRenderer().render(timing, targets, cfg, duration=1.0,
+                            ctx=RenderContext(song_duration=1.0))
+    assert len(calls) == 3
+    assert all(t is not None and t <= 2**31 - 1 for t in calls)
